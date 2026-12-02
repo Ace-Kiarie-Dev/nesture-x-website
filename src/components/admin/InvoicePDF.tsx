@@ -13,7 +13,9 @@ import {
   subtotal,
   discountAmount,
   grandTotal,
+  lineTotal,
   fmt,
+  fmtNumber,
   fmtDate,
 } from '@/types/invoice';
 import { COMPANY_NAME, resolveContact, footerContactParts } from '@/types/contact';
@@ -492,10 +494,10 @@ export function InvoicePDF({ invoice }: { invoice: Invoice }) {
                 {line.qty}
               </Text>
               <Text style={[s.tableCellMuted, s.colPrice, { textAlign: 'right' }]}>
-                {line.unitPrice.toLocaleString('en-KE')}
+                {fmtNumber(line.unitPrice)}
               </Text>
               <Text style={[s.tableCell, s.colTotal, { textAlign: 'right', fontFamily: 'Helvetica-Bold' }]}>
-                {(line.qty * line.unitPrice).toLocaleString('en-KE')}
+                {fmtNumber(lineTotal(line))}
               </Text>
             </View>
           ))}

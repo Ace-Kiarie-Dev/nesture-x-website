@@ -2,7 +2,7 @@ import type { QuoteLine, DiscountType } from './quote';
 import type { ContactSnapshot } from './contact';
 
 export type { QuoteLine as InvoiceLine, DiscountType };
-export { subtotal, discountAmount, grandTotal, fmt, fmtDate } from './quote';
+export { subtotal, discountAmount, grandTotal, lineTotal, fmt, fmtNumber, fmtDate } from './quote';
 
 export type PaymentStatus = 'unpaid' | 'partial' | 'paid';
 

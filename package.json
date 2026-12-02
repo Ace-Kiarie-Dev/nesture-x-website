@@ -9,7 +9,8 @@
     "lint": "eslint",
     "portfolio:media": "node scripts/generate-portfolio-media.mjs",
     "test:form-guard": "node scripts/form-guard/test.mjs",
-    "test:numbering": "node scripts/numbering/test.mjs"
+    "test:numbering": "node scripts/numbering/test.mjs",
+    "test:paste-items": "node --test scripts/paste-items/parse.test.mjs"
   },
   "dependencies": {
     "@react-pdf/renderer": "^4.4.1",

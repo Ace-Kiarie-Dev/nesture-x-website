@@ -10,7 +10,11 @@ import {
   subtotal,
   discountAmount,
   grandTotal,
+  lineTotal,
+  emptyPriceLines,
+  zeroPriceLines,
   fmt,
+  fmtNumber,
   fmtDate,
 } from '@/types/quote';
 import type { QuoteStatus, SavedQuote } from '@/services/quoteService';
@@ -29,6 +33,7 @@ import type { SavedContactProfile } from '@/services/contactProfileService';
 import { fetchContactProfiles } from '@/services/contactProfileClient';
 import { nairobiDate } from '@/lib/nairobi';
 import AdminTopBar from '@/components/admin/AdminTopBar';
+import PasteItems from '@/components/admin/PasteItems';
 import { AdminPage, Notice, Segmented, SkeletonRows, type Tone } from '@/components/admin/ui';
 import { ClayButton } from '@/components/redesign';
 
@@ -47,7 +52,7 @@ function plusDays(iso: string, days: number): string {
 }
 
 function newLine(): QuoteLine {
-  return { id: crypto.randomUUID(), description: '', qty: 1, unitPrice: 0 };
+  return { id: crypto.randomUUID(), description: '', qty: 1, unitPrice: null };
 }
 
 export function blankQuote(): Quote {
@@ -234,8 +239,8 @@ function QuotePreview({ q }: { q: Quote }) {
               <tr key={line.id} style={{ background: i % 2 === 1 ? '#f7f9fd' : '#fff' }}>
                 <td style={cell}>{line.description || <span style={{ color: '#bbb' }}>—</span>}</td>
                 <td style={{ ...cell, textAlign: 'right', color: '#666' }}>{line.qty}</td>
-                <td style={{ ...cell, textAlign: 'right', color: '#666' }}>{line.unitPrice.toLocaleString('en-KE')}</td>
-                <td style={{ ...cell, textAlign: 'right', fontWeight: 600 }}>{(line.qty * line.unitPrice).toLocaleString('en-KE')}</td>
+                <td style={{ ...cell, textAlign: 'right', color: '#666' }}>{fmtNumber(line.unitPrice)}</td>
+                <td style={{ ...cell, textAlign: 'right', fontWeight: 600 }}>{fmtNumber(lineTotal(line))}</td>
               </tr>
             ))}
           </tbody>
@@ -384,8 +389,8 @@ function InvoicePreview({ inv }: { inv: Invoice }) {
               <tr key={line.id} style={{ background: i % 2 === 1 ? '#f7f9fd' : '#fff' }}>
                 <td style={cell}>{line.description || <span style={{ color: '#bbb' }}>—</span>}</td>
                 <td style={{ ...cell, textAlign: 'right', color: '#666' }}>{line.qty}</td>
-                <td style={{ ...cell, textAlign: 'right', color: '#666' }}>{line.unitPrice.toLocaleString('en-KE')}</td>
-                <td style={{ ...cell, textAlign: 'right', fontWeight: 600 }}>{(line.qty * line.unitPrice).toLocaleString('en-KE')}</td>
+                <td style={{ ...cell, textAlign: 'right', color: '#666' }}>{fmtNumber(line.unitPrice)}</td>
+                <td style={{ ...cell, textAlign: 'right', fontWeight: 600 }}>{fmtNumber(lineTotal(line))}</td>
               </tr>
             ))}
           </tbody>
@@ -574,6 +579,8 @@ export default function QuoteForm({ mode, initial, initialInvoice, defaultDocTyp
   // Brief "saved" confirmation after an edit is updated (create mode navigates away).
   const [savedNote,   setSavedNote]   = useState('');
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Lines whose price of 0 was confirmed while this editor is open.
+  const confirmedZeros = useRef(new Set<string>());
   const [activeTab,   setActiveTab]   = useState<'form' | 'preview'>('form');
   const [profiles,      setProfiles]      = useState<SavedContactProfile[]>([]);
   const [profilesError, setProfilesError] = useState('');
@@ -666,19 +673,31 @@ export default function QuoteForm({ mode, initial, initialInvoice, defaultDocTyp
     setInvoiceExtra(prev => ({ ...prev, [key]: value }));
   }, []);
 
-  function updateLine(id: string, field: keyof QuoteLine, value: string | number) {
+  function updateLine(id: string, field: keyof QuoteLine, value: string) {
     setQuote(prev => {
       if (!prev) return prev;
       return {
         ...prev,
         lines: prev.lines.map(l =>
-          l.id === id ? { ...l, [field]: field === 'description' ? value : Number(value) } : l
+          l.id !== id ? l
+            : field === 'description' ? { ...l, description: value }
+            : field === 'unitPrice' ? { ...l, unitPrice: value.trim() === '' ? null : Number(value) }
+            : { ...l, [field]: Number(value) }
         ),
       };
     });
   }
 
   function addLine() { setQuote(prev => prev ? { ...prev, lines: [...prev.lines, newLine()] } : prev); }
+  /** Appends pasted rows; a single untouched empty row is replaced. */
+  function addPastedLines(pasted: Omit<QuoteLine, 'id'>[]) {
+    setQuote(prev => {
+      if (!prev) return prev;
+      const [first] = prev.lines;
+      const untouched = prev.lines.length === 1 && !first.description && first.qty === 1 && first.unitPrice === null;
+      return { ...prev, lines: [...(untouched ? [] : prev.lines), ...pasted.map(l => ({ ...newLine(), ...l }))] };
+    });
+  }
   function removeLine(id: string) {
     setQuote(prev => {
       if (!prev || prev.lines.length <= 1) return prev;
@@ -697,8 +716,28 @@ export default function QuoteForm({ mode, initial, initialInvoice, defaultDocTyp
     savedTimer.current = setTimeout(() => setSavedNote(''), 4000);
   }
 
+  /**
+   * Price check before a final save or a PDF. Returns a message while a line has
+   * no price; asks once per line before accepting a price of 0 ('cancelled' on no).
+   */
+  function checkPrices(lines: QuoteLine[]): string | null {
+    const list  = (nums: number[]) => `Line${nums.length > 1 ? 's' : ''} ${nums.join(', ')} ${nums.length > 1 ? 'have' : 'has'}`;
+    const empty = emptyPriceLines(lines);
+    if (empty.length > 0) return `${list(empty)} no price. Enter a price, or 0 if it is free.`;
+    const zero = zeroPriceLines(lines).filter(n => !confirmedZeros.current.has(lines[n - 1].id));
+    if (zero.length > 0) {
+      if (!confirm(`${list(zero)} a price of 0. Continue?`)) return 'cancelled';
+      zero.forEach(n => confirmedZeros.current.add(lines[n - 1].id));
+    }
+    return null;
+  }
+
   async function saveQuote() {
     if (!quote) return;
+    if (status !== 'draft') {
+      const problem = checkPrices(quote.lines);
+      if (problem) { blockAction(problem); return; }
+    }
     setSaving(true);
     setSaveError('');
     setDlError(''); // a new action replaces any older error
@@ -731,6 +770,8 @@ export default function QuoteForm({ mode, initial, initialInvoice, defaultDocTyp
 
   async function saveInvoice() {
     if (!quote) return;
+    const problem = checkPrices(quote.lines);
+    if (problem) { blockAction(problem); return; }
     setSaving(true);
     setSaveError('');
     setDlError(''); // a new action replaces any older error
@@ -752,6 +793,12 @@ export default function QuoteForm({ mode, initial, initialInvoice, defaultDocTyp
     }
   }
 
+  function blockAction(problem: string) {
+    clearSavedNote();
+    setDlError('');
+    setSaveError(problem === 'cancelled' ? '' : problem);
+  }
+
   async function saveDocument() {
     if (docType === 'quotation') await saveQuote();
     else await saveInvoice();
@@ -759,6 +806,8 @@ export default function QuoteForm({ mode, initial, initialInvoice, defaultDocTyp
 
   async function downloadPDF() {
     if (!quote) return;
+    const problem = checkPrices(quote.lines);
+    if (problem) { blockAction(problem); return; }
     setDownloading(true);
     setDlError('');
     setSaveError(''); // a new action replaces any older error
@@ -806,7 +855,7 @@ export default function QuoteForm({ mode, initial, initialInvoice, defaultDocTyp
   const docNumber = docType === 'quotation' ? quote.quoteNumber : invoiceExtra.documentNumber;
   const customContactValid = !!(customContact.contactName.trim() && customContact.phone.trim() && customContact.email.trim());
   const isValid = quote.clientName.trim()
-    && quote.lines.some(l => l.description.trim() && l.unitPrice > 0)
+    && quote.lines.some(l => l.description.trim())
     && (contactChoice !== CUSTOM_CONTACT || customContactValid);
 
   // ── Render ────────────────────────────────────────────────────────────────
@@ -1014,7 +1063,7 @@ export default function QuoteForm({ mode, initial, initialInvoice, defaultDocTyp
                   <li key={line.id} className="nxad-line">
                     <input value={line.description} onChange={e => updateLine(line.id, 'description', e.target.value)} placeholder="Service description…" aria-label={`Line ${i + 1} description`} className="nx-input nxad-input nxad-line-desc" />
                     <input type="number" min={1} value={line.qty} onChange={e => updateLine(line.id, 'qty', e.target.value)} aria-label={`Line ${i + 1} quantity`} className="nx-input nxad-input nxad-line-qty" />
-                    <input type="number" min={0} value={line.unitPrice} onChange={e => updateLine(line.id, 'unitPrice', e.target.value)} aria-label={`Line ${i + 1} unit price (KES)`} className="nx-input nxad-input nxad-line-price" />
+                    <input type="number" min={0} value={line.unitPrice ?? ''} placeholder="No price" onChange={e => updateLine(line.id, 'unitPrice', e.target.value)} aria-label={`Line ${i + 1} unit price (KES)`} className="nx-input nxad-input nxad-line-price" />
                     <button
                       type="button"
                       onClick={() => removeLine(line.id)}
@@ -1031,6 +1080,7 @@ export default function QuoteForm({ mode, initial, initialInvoice, defaultDocTyp
               <button type="button" onClick={addLine} className="nxad-add-line">
                 <Plus size={16} aria-hidden /> Add Line Item
               </button>
+              <PasteItems onAdd={addPastedLines} />
             </section>
 
             {/* Discount */}
