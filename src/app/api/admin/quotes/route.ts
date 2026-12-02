@@ -20,15 +20,16 @@ export async function GET() {
   }
 }
 
-// POST /api/admin/quotes  — create a new quote
+// POST /api/admin/quotes  — create a new quote (quoteNumber allocated server-side)
 export async function POST(req: NextRequest) {
   if (!(await getAdminSession())) return unauthorized();
   try {
     const body = await req.json() as { quote: Quote; status?: QuoteStatus };
-    if (!body.quote?.quoteNumber) {
+    if (!body.quote?.clientName) {
       return NextResponse.json({ error: 'Invalid quote data.' }, { status: 400 });
     }
-    const saved = await createSavedQuote(body.quote, body.status ?? 'draft');
+    const { quoteNumber: _ignored, ...quoteData } = body.quote;
+    const saved = await createSavedQuote(quoteData, body.status ?? 'draft');
     return NextResponse.json(saved, { status: 201 });
   } catch (err) {
     console.error('[admin/quotes POST]', err);

@@ -1,11 +1,19 @@
 import { ObjectId } from 'mongodb';
 import { getDb } from '@/lib/mongodb';
-import { getNextSequence } from '@/lib/counters';
+import { insertNumbered, type NumberSeries } from '@/lib/counters';
 import type { Invoice } from '@/types/invoice';
 import { sanitizeContact } from '@/types/contact';
 import { getDefaultContactSnapshot } from '@/services/contactProfileService';
 
 const COLLECTION = 'invoices';
+
+// NX-INV-YYYY-NNN. Independent of the quote numbering sequence.
+const NUMBERING: NumberSeries = {
+  collection: COLLECTION,
+  field:      'documentNumber',
+  counter:    'invoice',
+  prefix:     'NX-INV',
+};
 
 export interface SavedInvoice extends Invoice {
   _id:       string;
@@ -26,29 +34,16 @@ function toSaved(doc: any): SavedInvoice {
   return { _id: _id.toString(), ...rest } as SavedInvoice;
 }
 
-/**
- * Atomically allocates the next invoice number: NX-INV-YYYY-NNN, zero-padded,
- * resetting every calendar year. Independent of the quote numbering sequence.
- */
-export async function nextInvoiceNumber(): Promise<string> {
-  const year = new Date().getFullYear();
-  const seq  = await getNextSequence(`invoice-${year}`);
-  return `NX-INV-${year}-${String(seq).padStart(3, '0')}`;
-}
-
 // ── CRUD ──────────────────────────────────────────────────────────────────────
 
 /** Creates a new invoice, allocating its documentNumber server-side. */
 export async function createSavedInvoice(
   invoice: Omit<Invoice, 'documentNumber'>,
 ): Promise<SavedInvoice> {
-  const db  = await getDb();
-  const ts  = now();
+  const ts = now();
   // Snapshot rule: the contact is copied onto the invoice, never referenced by id.
   const contact = sanitizeContact(invoice.contact) ?? await getDefaultContactSnapshot();
-  const doc = { ...invoice, contact, documentNumber: await nextInvoiceNumber(), createdAt: ts, updatedAt: ts };
-  const res = await db.collection(COLLECTION).insertOne(doc);
-  return toSaved({ _id: res.insertedId, ...doc });
+  return toSaved(await insertNumbered(NUMBERING, { ...invoice, contact, createdAt: ts, updatedAt: ts }));
 }
 
 export async function getSavedInvoices(): Promise<SavedInvoice[]> {

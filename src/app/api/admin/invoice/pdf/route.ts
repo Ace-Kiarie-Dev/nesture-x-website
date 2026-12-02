@@ -1,11 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { renderToBuffer } from '@react-pdf/renderer';
+import { getAdminSession } from '@/lib/adminToken';
 import { createElement, type ReactElement } from 'react';
 import type { DocumentProps } from '@react-pdf/renderer';
 import { InvoicePDF } from '@/components/admin/InvoicePDF';
 import type { Invoice } from '@/types/invoice';
 
 export async function POST(req: NextRequest) {
+  if (!(await getAdminSession())) {
+    return NextResponse.json({ error: 'Unauthorized.' }, { status: 401 });
+  }
   try {
     const invoice = await req.json() as Invoice;
 

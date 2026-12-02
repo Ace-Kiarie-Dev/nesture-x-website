@@ -27,6 +27,7 @@ import {
 } from '@/types/contact';
 import type { SavedContactProfile } from '@/services/contactProfileService';
 import { fetchContactProfiles } from '@/services/contactProfileClient';
+import { nairobiDate } from '@/lib/nairobi';
 import AdminTopBar from '@/components/admin/AdminTopBar';
 import { AdminPage, Notice, Segmented, SkeletonRows, type Tone } from '@/components/admin/ui';
 import { ClayButton } from '@/components/redesign';
@@ -36,21 +37,13 @@ export type DocumentType = 'quotation' | 'invoice';
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function today(): string {
-  return new Date().toISOString().slice(0, 10);
+  return nairobiDate();
 }
 
 function plusDays(iso: string, days: number): string {
   const d = new Date(iso);
   d.setDate(d.getDate() + days);
   return d.toISOString().slice(0, 10);
-}
-
-export function nextQuoteNumber(): string {
-  const year = new Date().getFullYear();
-  const key  = `nx-quote-counter-${year}`;
-  const n    = (parseInt(localStorage.getItem(key) ?? '0', 10)) + 1;
-  localStorage.setItem(key, String(n));
-  return `NX-${year}-${String(n).padStart(3, '0')}`;
 }
 
 function newLine(): QuoteLine {
@@ -60,7 +53,7 @@ function newLine(): QuoteLine {
 export function blankQuote(): Quote {
   const dateVal = today();
   return {
-    quoteNumber:   '',
+    quoteNumber:   '', // until the server allocates one on save
     date:          dateVal,
     expiryDate:    plusDays(dateVal, 14),
     clientName:    '',
@@ -199,7 +192,7 @@ function QuotePreview({ q }: { q: Quote }) {
         <div style={{ textAlign: 'right' }}>
           <div style={{ color: 'rgba(184,206,240,0.55)', fontSize: '0.58rem', letterSpacing: '0.15em', textTransform: 'uppercase', marginBottom: 4 }}>Document</div>
           <div style={{ color: '#fff', fontSize: '1.6rem', fontWeight: 800, letterSpacing: '0.15em' }}>QUOTATION</div>
-          <div style={{ color: 'rgba(184,206,240,0.7)', fontSize: '0.72rem', marginTop: 3 }}>{q.quoteNumber || 'NX-XXXX-000'}</div>
+          <div style={{ color: 'rgba(184,206,240,0.7)', fontSize: '0.72rem', marginTop: 3 }}>{q.quoteNumber || 'NX-XXXX-XXX (assigned on save)'}</div>
         </div>
       </div>
       <div style={{ height: 3, background: '#1a6fd4' }} />
@@ -620,9 +613,7 @@ export default function QuoteForm({ mode, initial, initialInvoice, defaultDocTyp
           setContactChoice(CUSTOM_CONTACT);
           loadContactProfiles(existing);
         } else {
-          const q = blankQuote();
-          q.quoteNumber = nextQuoteNumber();
-          setQuote(q);
+          setQuote(blankQuote());
           loadContactProfiles(null);
         }
       })
@@ -774,6 +765,7 @@ export default function QuoteForm({ mode, initial, initialInvoice, defaultDocTyp
     clearSavedNote();
     try {
       if (docType === 'quotation') {
+        if (!quote.quoteNumber) throw new Error('Save the quote first to generate its number.');
         const res = await fetch('/api/admin/quote/pdf', {
           method:  'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -810,6 +802,8 @@ export default function QuoteForm({ mode, initial, initialInvoice, defaultDocTyp
     );
   }
 
+  // Empty until the document's first save: the server allocates it then.
+  const docNumber = docType === 'quotation' ? quote.quoteNumber : invoiceExtra.documentNumber;
   const customContactValid = !!(customContact.contactName.trim() && customContact.phone.trim() && customContact.email.trim());
   const isValid = quote.clientName.trim()
     && quote.lines.some(l => l.description.trim() && l.unitPrice > 0)
@@ -838,8 +832,8 @@ export default function QuoteForm({ mode, initial, initialInvoice, defaultDocTyp
               <ClayButton
                 variant="ghost"
                 onClick={downloadPDF}
-                disabled={!isValid || downloading || (docType === 'invoice' && !invoiceExtra.documentNumber)}
-                title={docType === 'invoice' && !invoiceExtra.documentNumber ? 'Save the invoice first to generate its number' : undefined}
+                disabled={!isValid || downloading || !docNumber}
+                title={docNumber ? undefined : `Save the ${docType === 'quotation' ? 'quote' : 'invoice'} first to generate its number`}
                 aria-busy={downloading || undefined}
                 className="nxad-btn"
               >
@@ -927,7 +921,15 @@ export default function QuoteForm({ mode, initial, initialInvoice, defaultDocTyp
               <section className="nxad-section nx-clay">
                 <SectionHead title="Quote Details" />
                 <div className="nxad-grid-3">
-                  <Field label="Quote Number" value={quote.quoteNumber} onChange={v => update('quoteNumber', v)} />
+                  <label className="nxad-field">
+                    <span className="nxad-label">Quote Number</span>
+                    <input
+                      value={quote.quoteNumber || '(assigned on save)'}
+                      readOnly
+                      disabled
+                      className="nx-input nxad-input"
+                    />
+                  </label>
                   <Field label="Date"         value={quote.date}        onChange={v => update('date', v)}        type="date" />
                   <Field label="Valid Until"  value={quote.expiryDate}  onChange={v => update('expiryDate', v)}  type="date" />
                 </div>
@@ -1115,7 +1117,7 @@ export default function QuoteForm({ mode, initial, initialInvoice, defaultDocTyp
           <ClayButton
             variant="ghost"
             onClick={downloadPDF}
-            disabled={!isValid || downloading || (docType === 'invoice' && !invoiceExtra.documentNumber)}
+            disabled={!isValid || downloading || !docNumber}
             aria-label={downloading ? 'Generating PDF' : 'Download PDF'}
             aria-busy={downloading || undefined}
             className="nxad-btn nxad-savebar-pdf"

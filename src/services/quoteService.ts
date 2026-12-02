@@ -1,5 +1,6 @@
 import { ObjectId } from 'mongodb';
 import { getDb } from '@/lib/mongodb';
+import { insertNumbered, type NumberSeries } from '@/lib/counters';
 import type { Quote } from '@/types/quote';
 import { sanitizeContact } from '@/types/contact';
 import { getDefaultContactSnapshot } from '@/services/contactProfileService';
@@ -14,6 +15,14 @@ export interface SavedQuote extends Quote {
 }
 
 const COLLECTION = 'quotes';
+
+// NX-YYYY-NNN. Independent of the invoice numbering sequence.
+const NUMBERING: NumberSeries = {
+  collection: COLLECTION,
+  field:      'quoteNumber',
+  counter:    'quote',
+  prefix:     'NX',
+};
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -30,17 +39,15 @@ function toSaved(doc: any): SavedQuote {
 
 // ── CRUD ──────────────────────────────────────────────────────────────────────
 
+/** Creates a new quote, allocating its quoteNumber server-side. */
 export async function createSavedQuote(
-  quote: Quote,
+  quote: Omit<Quote, 'quoteNumber'>,
   status: QuoteStatus = 'draft',
 ): Promise<SavedQuote> {
-  const db  = await getDb();
-  const ts  = now();
+  const ts = now();
   // Snapshot rule: the contact is copied onto the quote, never referenced by id.
   const contact = sanitizeContact(quote.contact) ?? await getDefaultContactSnapshot();
-  const doc = { ...quote, contact, status, createdAt: ts, updatedAt: ts };
-  const res = await db.collection(COLLECTION).insertOne(doc);
-  return toSaved({ _id: res.insertedId, ...doc });
+  return toSaved(await insertNumbered(NUMBERING, { ...quote, contact, status, createdAt: ts, updatedAt: ts }));
 }
 
 export async function getSavedQuotes(): Promise<SavedQuote[]> {
@@ -66,8 +73,9 @@ export async function updateSavedQuote(
 ): Promise<SavedQuote | null> {
   if (!ObjectId.isValid(id)) return null;
   const db  = await getDb();
+  // quoteNumber is immutable once allocated — never let a client overwrite it.
+  const { quoteNumber: _ignored, contact: rawContact, ...rest } = updates;
   // Only overwrite the snapshot when a valid one is sent — never wipe it.
-  const { contact: rawContact, ...rest } = updates;
   const contact     = sanitizeContact(rawContact);
   const safeUpdates = contact ? { ...rest, contact } : rest;
   const res = await db.collection(COLLECTION).findOneAndUpdate(
